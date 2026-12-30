@@ -1,0 +1,81 @@
+name: LessonBoard iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lessonboard-ios
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Tests and unsigned iPhone build
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Run schedule tests
+        run: |
+          swiftc Shared/ScheduleModel.swift Shared/ScheduleLogic.swift Tests/ScheduleLogicTests.swift -o "$RUNNER_TEMP/lessonboard-tests"
+          "$RUNNER_TEMP/lessonboard-tests"
+
+      - name: Generate icon and Xcode project
+        run: |
+          python3 Scripts/generate_icon.py
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Build unsigned application and widget
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LessonBoard.xcodeproj \
+            -scheme LessonBoard \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/lessonboard-build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/lessonboard-build.log"
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/lessonboard-build/Build/Products/Release-iphoneos/LessonBoard.app"
+          test -d "$APP"
+          test -d "$APP/PlugIns/LessonBoardWidget.appex"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          ditto -c -k --keepParent Payload LessonBoard-unsigned.ipa
+          rm -rf Payload
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LessonBoard-unsigned-iOS
+          path: dist/LessonBoard-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Xcode log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xcode-build-log
+          path: ${{ runner.temp }}/lessonboard-build.log
+          if-no-files-found: warn
+          retention-days: 7
